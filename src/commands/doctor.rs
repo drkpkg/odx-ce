@@ -6,7 +6,7 @@ use crate::ui::Ui;
 use crate::utils::{
     check_command_exists, check_python_version, check_system_package, detect_os,
     find_docker_compose_command, find_project_root, find_python_command, get_command_version,
-    require_odoo_bin,
+    require_odoo_bin, venv_dir,
 };
 use std::fs;
 use std::path::Path;
@@ -68,6 +68,7 @@ pub fn execute(ui: &Ui) -> Result<(), String> {
         ui.heading("Odoo in project:");
         ui.info("----------------");
         check_odoo_in_project(ui, &project_root)?;
+        check_project_env(ui, &project_root)?;
         ui.info("");
     }
 
@@ -438,10 +439,7 @@ fn check_odoo_in_project(ui: &Ui, project_root: &Path) -> Result<(), String> {
     // Agents cannot read outside the project unless the directory is declared, and the
     // source now lives outside it.
     if source.origin == odoo_source::Origin::Store {
-        let declared = project_root.join(".claude/settings.json");
-        let granted = fs::read_to_string(&declared)
-            .map(|c| c.contains(source.path.to_string_lossy().as_ref()))
-            .unwrap_or(false);
+        let granted = odoo_source::agent_access_granted(project_root, &source.path);
         ui.check(
             granted,
             "agent access to Odoo source",
@@ -449,6 +447,56 @@ fn check_odoo_in_project(ui: &Ui, project_root: &Path) -> Result<(), String> {
                 "declared in .claude/settings.json"
             } else {
                 "not declared - agents cannot read Odoo core; add it to .claude/settings.json permissions.additionalDirectories"
+            }),
+        );
+    }
+
+    Ok(())
+}
+
+/// Runs whether or not the Odoo source resolves: on a fresh clone, a missing venv or repo
+/// is exactly what the user needs to hear about.
+fn check_project_env(ui: &Ui, project_root: &Path) -> Result<(), String> {
+    let venv = venv_dir(project_root);
+    let venv_ok = venv.join("bin/python3").exists() || venv.join("Scripts/python.exe").exists();
+    ui.check(
+        venv_ok,
+        "virtualenv",
+        Some(&if venv_ok {
+            venv.display().to_string()
+        } else {
+            format!("{} missing - run 'odx install'", venv.display())
+        }),
+    );
+
+    for (repo, path) in odoo_source::project_repos(project_root)? {
+        let present = odoo_source::repo_present(&path);
+        ui.check(
+            present,
+            format!("repo {}", repo.name),
+            Some(&if present {
+                path.display().to_string()
+            } else {
+                format!("{} missing - run 'odx install'", path.display())
+            }),
+        );
+    }
+
+    let repos = odoo_source::project_repos(project_root)?;
+    if repos.iter().any(|(r, _)| r.path.is_none()) {
+        let version = odoo_source::project_version(project_root)?;
+        let store = odoo_source::repos_root().join(&version);
+        let granted = odoo_source::agent_access_granted(project_root, &store);
+        ui.check(
+            granted,
+            "agent access to repo store",
+            Some(&if granted {
+                "declared in .claude/settings.json".to_string()
+            } else {
+                format!(
+                    "{} not declared - agents cannot read the shared repos; add it to .claude/settings.json permissions.additionalDirectories",
+                    store.display()
+                )
             }),
         );
     }

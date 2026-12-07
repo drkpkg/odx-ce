@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand, ValueEnum};
 #[command(about = "odx: Odoo development CLI", long_about = None)]
 #[command(version)]
 pub struct Cli {
-    /// Python version to use (e.g. 3.11, 3.12). Default: 3.11. Used by 'new' for the project venv.
+    /// Python version to use (e.g. 3.11, 3.12). Default: 3.11. Used by 'new' and 'install' to create the venv.
     #[arg(global = true, long, default_value = "3.11")]
     pub python: String,
 
@@ -130,8 +130,12 @@ pub enum Commands {
         debug_wait: bool,
     },
 
-    /// Install/update Python dependencies
+    /// Fetch what the project needs (Odoo source, repos) and install Python dependencies
     Install,
+
+    /// Manage the addon repos this project uses (shared per Odoo version)
+    #[command(subcommand)]
+    Repo(commands::repo::RepoCommands),
 
     /// Sync Odoo source (git pull in the shared store checkout for this project)
     Sync,
@@ -153,6 +157,9 @@ pub enum Commands {
         /// Print 'cd <project>' so you can run: eval $(odx new <name> -v <ver> --cd)
         #[arg(long)]
         cd: bool,
+        /// Use the virtualenv shared by all projects on this Odoo version instead of .venv
+        #[arg(long)]
+        shared_venv: bool,
     },
 
     /// Check system requirements and dependencies
@@ -206,7 +213,8 @@ impl Cli {
                 debug_port,
                 debug_wait,
             ),
-            Commands::Install => commands::install::execute(&ui),
+            Commands::Install => commands::install::execute(&ui, &self.python),
+            Commands::Repo(cmd) => commands::repo::execute(&ui, cmd),
             Commands::Sync => commands::sync::execute(&ui),
             Commands::Store(cmd) => commands::store::execute(&ui, cmd),
             Commands::Clean => commands::clean::execute(&ui),
@@ -214,7 +222,10 @@ impl Cli {
                 project_name,
                 version,
                 cd,
-            } => commands::new::execute(&ui, &project_name, &version, cd, &self.python),
+                shared_venv,
+            } => {
+                commands::new::execute(&ui, &project_name, &version, cd, shared_venv, &self.python)
+            }
             Commands::Doctor => commands::doctor::execute(&ui),
         };
 

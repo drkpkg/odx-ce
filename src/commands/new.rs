@@ -15,6 +15,7 @@ pub fn execute(
     project_name: &str,
     version: &str,
     cd_into: bool,
+    shared_venv: bool,
     python_version: &str,
 ) -> Result<(), String> {
     let out = if cd_into {
@@ -43,22 +44,43 @@ pub fn execute(
     out(&format!("Odoo {}: {}", version, odoo_path.display()));
 
     out("Generating configuration files...");
-    odoo_source::write_project_config(&project_path, version)?;
+    let mut cfg = odoo_source::ProjectConfig::default();
+    cfg.odoo.version = version.to_string();
+    cfg.python.shared_venv = shared_venv;
+    odoo_source::save_project_config(&project_path, &cfg)?;
     generate_config_files(&project_path, project_name, version)?;
-    generate_agent_access_config(&project_path, &odoo_path)?;
+    // The source and repo store live outside the project, and agent tools refuse paths
+    // outside the working directory unless they are declared.
+    odoo_source::grant_agent_access(
+        &project_path,
+        &[odoo_path.clone(), odoo_source::repos_root().join(version)],
+    )?;
 
     out("Setting up Python environment...");
+    let venv = if shared_venv {
+        odoo_source::shared_venv_for(version)
+    } else {
+        project_path.join(".venv")
+    };
     match resolve_python(python_version) {
-        Ok(python_path) => match create_venv(&project_path, &python_path) {
-            Ok(_) => out("✓ Virtual environment created"),
+        Ok(python_path) => match create_venv(&venv, &python_path) {
+            Ok(_) => out(&format!("✓ Virtual environment: {}", venv.display())),
             Err(e) => {
                 out(&format!("⚠  Failed to create virtual environment: {}", e));
-                out("   You can create it manually later with: python -m venv .venv");
+                out(&format!(
+                    "   You can create it manually later with: python -m venv {}",
+                    venv.display()
+                ));
             }
         },
         Err(e) => {
             out(&format!("⚠  {}", e));
-            out("   You can create the venv manually later, e.g.: pyenv install 3.11 && python -m venv .venv");
+            out(&format!(
+                "   You can create the venv manually later, e.g.: pyenv install {} && python{} -m venv {}",
+                python_version,
+                python_version,
+                venv.display()
+            ));
         }
     }
 
@@ -173,33 +195,6 @@ fn generate_config_files(
     }
 
     Ok(())
-}
-
-/// Grant agents read access to the Odoo source. It lives outside the project now, and
-/// agent tools refuse paths outside the working directory, so a project that does not
-/// declare it leaves the agent unable to read the framework it is writing against.
-fn generate_agent_access_config(project_path: &Path, odoo_path: &Path) -> Result<(), String> {
-    let claude_dir = project_path.join(".claude");
-    let settings = claude_dir.join("settings.json");
-    if settings.exists() {
-        return Ok(());
-    }
-
-    fs::create_dir_all(&claude_dir)
-        .map_err(|e| format!("Failed to create .claude directory: {}", e))?;
-
-    let body = format!(
-        r#"{{
-  "permissions": {{
-    "additionalDirectories": [
-      "{}"
-    ]
-  }}
-}}
-"#,
-        odoo_path.to_string_lossy().replace('\\', "\\\\")
-    );
-    fs::write(&settings, body).map_err(|e| format!("Failed to create .claude/settings.json: {}", e))
 }
 
 /// VS Code / Cursor attach configuration, so `odx run` + F5 debugs out of the box.

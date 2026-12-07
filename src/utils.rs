@@ -76,19 +76,34 @@ pub fn require_odoo_bin(project_root: &Path) -> Result<PathBuf, String> {
     }
 }
 
+/// The virtualenv this project runs in: its own `.venv`, or the one shared by every
+/// project on its Odoo version when `.odx.toml` sets `python.shared_venv`.
+pub fn venv_dir(project_root: &Path) -> PathBuf {
+    let shared = odoo_source::read_project_config(project_root)
+        .ok()
+        .flatten()
+        .filter(|c| c.python.shared_venv)
+        .and_then(|_| odoo_source::project_version(project_root).ok());
+    match shared {
+        Some(version) => odoo_source::shared_venv_for(&version),
+        None => project_root.join(".venv"),
+    }
+}
+
+fn venv_python(venv: &Path) -> PathBuf {
+    if cfg!(windows) {
+        venv.join("Scripts/python.exe")
+    } else {
+        venv.join("bin/python3")
+    }
+}
+
 pub fn find_python_command() -> Result<String, String> {
     let project_root = find_project_root()?;
 
-    if cfg!(windows) {
-        let venv_python = project_root.join(".venv/Scripts/python.exe");
-        if venv_python.exists() {
-            return Ok(venv_python.to_string_lossy().to_string());
-        }
-    } else {
-        let venv_python = project_root.join(".venv/bin/python3");
-        if venv_python.exists() {
-            return Ok(venv_python.to_string_lossy().to_string());
-        }
+    let python = venv_python(&venv_dir(&project_root));
+    if python.exists() {
+        return Ok(python.to_string_lossy().to_string());
     }
 
     which::which("python3")
@@ -102,16 +117,12 @@ pub fn find_python_command() -> Result<String, String> {
 
 pub fn ensure_venv() -> Result<(), String> {
     let project_root = find_project_root()?;
-    let venv_path = if cfg!(windows) {
-        project_root.join(".venv/Scripts")
-    } else {
-        project_root.join(".venv/bin")
-    };
-
-    if !venv_path.exists() {
+    let venv = venv_dir(&project_root);
+    if !venv_python(&venv).exists() {
         return Err(format!(
-            "Virtual environment not found at {}. Create it with 'python3 -m venv .venv' (or re-run 'odx new'), then run 'odx install'.",
-            venv_path.display()
+            "Virtual environment not found at {}. Run 'odx install' to create it (or 'python3 -m venv {}').",
+            venv.display(),
+            venv.display()
         ));
     }
 
@@ -482,20 +493,22 @@ pub fn resolve_python(version: &str) -> Result<String, String> {
     let version = version.trim();
     let (want_major, want_minor) = parse_major_minor(version)?;
 
-    // 1. Try pyenv (e.g. pyenv which 3.11)
+    // 1. Try pyenv: resolve the newest installed patch release of the series to its
+    // interpreter directly. Its shims are no use here: `python3.10` refuses to run unless
+    // a .python-version (or PYENV_VERSION) happens to select 3.10.
     if which::which("pyenv").is_ok() {
-        let out = Command::new("pyenv")
-            .arg("which")
-            .arg(version)
-            .output()
-            .ok();
-        if let Some(o) = out {
-            if o.status.success() {
-                let path = String::from_utf8_lossy(&o.stdout).trim().to_string();
-                if !path.is_empty()
-                    && path.contains("python")
-                    && check_python_version_matches(&path, want_major, want_minor)
-                {
+        let pyenv = |args: &[&str]| -> Option<String> {
+            let o = Command::new("pyenv").args(args).output().ok()?;
+            o.status
+                .success()
+                .then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        let found = pyenv(&["latest", version]).and_then(|full| pyenv(&["prefix", &full]));
+        if let Some(prefix) = found {
+            for bin in ["bin/python3", "bin/python"] {
+                let path = Path::new(&prefix).join(bin).to_string_lossy().to_string();
+                if check_python_version_matches(&path, want_major, want_minor) {
                     return Ok(path);
                 }
             }
@@ -553,8 +566,10 @@ fn parse_major_minor(version: &str) -> Result<(u32, u32), String> {
 fn check_python_version_matches(python_path: &str, want_major: u32, want_minor: u32) -> bool {
     let output = Command::new(python_path).arg("--version").output().ok();
     let output = match output {
-        Some(o) => o,
-        None => return false,
+        // A failing pyenv shim still names the versions it knows on stderr ("exists in
+        // these Python versions: 3.10.18"), which must not count as a match.
+        Some(o) if o.status.success() => o,
+        _ => return false,
     };
     let text = String::from_utf8_lossy(&output.stdout);
     let text_stderr = String::from_utf8_lossy(&output.stderr);
@@ -716,19 +731,26 @@ pub fn init_git_repo(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Create Python virtual environment
-pub fn create_venv(path: &Path, python: &str) -> Result<(), String> {
-    let venv_path = path.join(".venv");
-
+/// Create a Python virtual environment at `venv_path` (no-op when it exists).
+pub fn create_venv(venv_path: &Path, python: &str) -> Result<(), String> {
+    if venv_python(venv_path).exists() {
+        return Ok(());
+    }
     if venv_path.exists() {
-        return Ok(()); // Already exists
+        return Err(format!(
+            "{} exists but has no Python interpreter (a broken or foreign virtualenv); remove it and retry",
+            venv_path.display()
+        ));
+    }
+    if let Some(parent) = venv_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create {}: {}", parent.display(), e))?;
     }
 
     let status = Command::new(python)
         .arg("-m")
         .arg("venv")
-        .arg(&venv_path)
-        .current_dir(path)
+        .arg(venv_path)
         .status()
         .map_err(|e| format!("Failed to create virtual environment: {}", e))?;
 
@@ -853,7 +875,9 @@ fn addon_root_dirs_under(root: &Path) -> Vec<PathBuf> {
     };
     for entry in entries.filter_map(|e| e.ok()) {
         let p = entry.path();
-        if p.is_dir() {
+        // Dot-directories hold tooling state (.git, pre-commit's .cache with its own
+        // test addons), never addons Odoo should load.
+        if p.is_dir() && !entry.file_name().to_string_lossy().starts_with('.') {
             result.extend(addon_root_dirs_under(&p));
         }
     }
@@ -931,7 +955,7 @@ pub fn project_addon_modules(project_root: &Path) -> Result<Vec<(String, PathBuf
 
 /// Build addons_path: only directories that exist (Odoo rejects non-existent paths).
 /// Includes custom_addons (and subdirs with modules), external_addons (and subdirs),
-/// and the `addons` directory of the resolved Odoo source (shared store by default).
+/// the repos listed in `.odx.toml`, and the `addons` directory of the resolved Odoo source (shared store by default).
 pub fn build_addons_path(project_root: &Path) -> Result<String, String> {
     let external_dirs = external_addons_dirs_with_manifest(project_root)?;
 
@@ -956,6 +980,24 @@ pub fn build_addons_path(project_root: &Path) -> Result<String, String> {
             .canonicalize()
             .map_err(|e| format!("Failed to canonicalize {:?}: {}", d, e))?;
         parts.push(abs.to_string_lossy().into_owned());
+    }
+
+    for (repo, path) in odoo_source::project_repos(project_root)? {
+        if !path.is_dir() {
+            return Err(format!(
+                "Repo '{}' not found at {}. Run 'odx install' to fetch it.",
+                repo.name,
+                path.display()
+            ));
+        }
+        let mut dirs = addon_root_dirs_under(&path);
+        dirs.sort();
+        for d in &dirs {
+            let abs = d
+                .canonicalize()
+                .map_err(|e| format!("Failed to canonicalize {:?}: {}", d, e))?;
+            parts.push(abs.to_string_lossy().into_owned());
+        }
     }
 
     // Odoo core's addons come from wherever the source was resolved to. A project
@@ -1060,6 +1102,71 @@ mod tests {
         let pairs = project_addon_modules(&tmp).unwrap();
         assert_eq!(pairs.len(), 1);
         assert_eq!(pairs[0].0, "my_module");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn addons_path_includes_repos_and_skips_dot_dirs() {
+        let tmp = std::env::temp_dir().join(format!("odx_repos_path_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let repo = tmp.join("vendor/web");
+        fs::create_dir_all(repo.join("web_widget")).unwrap();
+        fs::write(repo.join("web_widget/__manifest__.py"), "{}").unwrap();
+        // pre-commit leaves addon-shaped test fixtures under .cache
+        fs::create_dir_all(repo.join(".cache/pre-commit/test_repo/fake")).unwrap();
+        fs::write(
+            repo.join(".cache/pre-commit/test_repo/fake/__manifest__.py"),
+            "{}",
+        )
+        .unwrap();
+        fs::write(
+            tmp.join(".odx.toml"),
+            // A version no store holds, so the real store's core addons stay out of it.
+            "[odoo]\nversion = \"99.0\"\n\n[[repos]]\nname = \"web\"\npath = \"vendor/web\"\n",
+        )
+        .unwrap();
+
+        let path = build_addons_path(&tmp).unwrap();
+
+        let repo_abs = repo.canonicalize().unwrap();
+        assert_eq!(path, repo_abs.to_string_lossy());
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn addons_path_reports_a_missing_repo() {
+        let tmp = std::env::temp_dir().join(format!("odx_repos_missing_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        fs::write(
+            tmp.join(".odx.toml"),
+            "[odoo]\nversion = \"17.0\"\n\n[[repos]]\nname = \"web\"\npath = \"vendor/web\"\n",
+        )
+        .unwrap();
+
+        let err = build_addons_path(&tmp).unwrap_err();
+
+        assert!(err.contains("odx install"), "err was: {err}");
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn venv_dir_follows_shared_venv_setting() {
+        let tmp = std::env::temp_dir().join(format!("odx_venv_dir_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        fs::write(tmp.join(".odx.toml"), "[odoo]\nversion = \"18.0\"\n").unwrap();
+        assert_eq!(venv_dir(&tmp), tmp.join(".venv"));
+
+        fs::write(
+            tmp.join(".odx.toml"),
+            "[odoo]\nversion = \"18.0\"\n\n[python]\nshared_venv = true\n",
+        )
+        .unwrap();
+        assert_eq!(venv_dir(&tmp), odoo_source::shared_venv_for("18.0"));
 
         let _ = fs::remove_dir_all(&tmp);
     }

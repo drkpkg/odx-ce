@@ -4,6 +4,7 @@ pub mod doctor;
 pub mod i18n;
 pub mod install;
 pub mod new;
+pub mod repo;
 pub mod run;
 pub mod shell;
 pub mod store;

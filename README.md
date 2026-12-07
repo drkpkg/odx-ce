@@ -61,8 +61,9 @@ Los scripts dejan los artefactos en `dist/`:
 - `odx install`
 - `odx sync`
 - `odx store ls|path|add <version>|rm <version>`
+- `odx repo ls|add <name> [--url] [--branch] [--path]|rm <name>`
 - `odx clean`
-- `odx new <project> -v <version> [--cd]`
+- `odx new <project> -v <version> [--cd] [--shared-venv]`
 - `odx doctor`
 
 Opción global: `--python <version>` (por ejemplo `3.11`).
@@ -81,6 +82,26 @@ descargada no usa red.
 - `ODX_ODOO_STORE` cambia la ubicación del store; `ODX_ODOO_PATH` o `[odoo] path` en
   `.odx.toml` fuerzan un checkout concreto.
 - Los proyectos antiguos con `src/odoo` siguen funcionando tal cual.
+
+### Repos de addons y venv compartidos
+
+Lo mismo aplica a los repos que usan varios proyectos (OCA, enterprise): se declaran en
+`.odx.toml` y viven una vez por versión en `~/.cache/odx/repos/<version>/<name>`.
+
+```toml
+[[repos]]
+name = "web"
+url = "https://github.com/OCA/web.git"   # opcional: sin url hay que poner el checkout a mano
+# branch = "17.0"                        # por defecto, la versión del proyecto
+# path = "../vendor/web"                 # opcional: ruta propia en vez del store
+```
+
+- `odx repo add web --url https://github.com/OCA/web.git` lo añade y lo descarga.
+- `odx install` descarga los que falten e instala su `requirements.txt` (también el de
+  cada repo dentro de `custom_addons/` y `external_addons/`).
+- `[python] shared_venv = true` (o `odx new --shared-venv`) usa un venv por versión en
+  `~/.cache/odx/venvs/<version>` en lugar de `.venv`. `ODX_REPOS_STORE` y
+  `ODX_VENV_STORE` cambian esas ubicaciones.
 
 ### Depuración (DAP)
 

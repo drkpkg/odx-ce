@@ -61,6 +61,31 @@ fn list(ui: &Ui) -> Result<(), String> {
         let size = dir_size(&path);
         ui.info(format!("  {:<8} {:>8}  {}", version, size, path.display()));
     }
+
+    for (title, root) in [
+        ("Repos", odoo_source::repos_root()),
+        ("Virtualenvs", odoo_source::venvs_root()),
+    ] {
+        let entries = subdirs(&root);
+        if entries.is_empty() {
+            continue;
+        }
+        ui.info("");
+        ui.heading(format!("{}: {}", title, root.display()));
+        for (version, path) in entries {
+            if title == "Repos" {
+                let names: Vec<String> = subdirs(&path).into_iter().map(|(n, _)| n).collect();
+                ui.info(format!("  {:<8} {}", version, names.join(", ")));
+            } else {
+                ui.info(format!(
+                    "  {:<8} {:>8}  {}",
+                    version,
+                    dir_size(&path),
+                    path.display()
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -79,6 +104,20 @@ fn path(ui: &Ui, version: Option<String>) -> Result<(), String> {
     let _ = ui;
     println!("{}", resolved.display());
     Ok(())
+}
+
+fn subdirs(path: &Path) -> Vec<(String, std::path::PathBuf)> {
+    let Ok(entries) = fs::read_dir(path) else {
+        return Vec::new();
+    };
+    let mut out: Vec<_> = entries
+        .flatten()
+        .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
+        .map(|e| (e.file_name().to_string_lossy().into_owned(), e.path()))
+        .filter(|(name, _)| !name.starts_with('.'))
+        .collect();
+    out.sort();
+    out
 }
 
 /// Rough size, good enough for `ls`. Walks the tree rather than shelling out to `du`.

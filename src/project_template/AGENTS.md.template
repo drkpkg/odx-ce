@@ -17,7 +17,8 @@ odoo.conf          Committed base config
 odoo.conf.local    Generated, git-ignored; odx rewrites its addons_path — do not hand-edit
 custom_addons/     Modules written for this project (your work goes here)
 external_addons/   Third-party modules (OCA, vendors) — treat as read-only
-.venv/             Python environment used by every odx command
+.venv/             Python environment used by every odx command (unless .odx.toml sets
+                   python.shared_venv: then it is ~/.cache/odx/venvs/{{version}})
 .testing/sessions/ Run and test logs (see "Where the logs are")
 ```
 
@@ -27,6 +28,11 @@ every project on this machine, so nothing here weighs 1.2 GB. Print its path wit
 ```bash
 odx store path          # e.g. /home/you/.cache/odx/odoo/{{version}}
 ```
+
+Addon repos shared with other projects (OCA, enterprise, ...) are listed under
+`[[repos]]` in `.odx.toml` and live outside the project too, in
+`~/.cache/odx/repos/{{version}}/<name>` (`odx repo ls` prints each path). They are on
+the addons path, but an edit there affects every project that lists them.
 
 Never patch Odoo core. If core behavior needs to change, override it from a module in
 `custom_addons/` (inheritance, `_inherit`, monkey-patch in `__init__.py` as a last
@@ -70,7 +76,8 @@ odx update -d <db>            # update all modules
 odx update-module <m> -d <db> # update one module
 odx test [<tags>...]          # run tests in a throwaway database
 odx i18n -d <db> [-m <mod>] [--lang es_BO]   # export .pot/.po per addon
-odx install                   # fetch Odoo into the store + install Python deps
+odx install                   # fetch Odoo + repos into the store, install Python deps
+odx repo ls|add|rm            # shared addon repos (OCA, enterprise) this project uses
 odx store ls                  # Odoo versions shared by all projects on this machine
 odx clean                     # drop __pycache__/*.pyc/*.log, prune old run sessions
 odx doctor                    # check system dependencies
